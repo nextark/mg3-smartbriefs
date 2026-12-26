@@ -1,0 +1,38 @@
+{
+  "name": "mg3-smartbriefs",
+  "version": "0.1.0",
+  "description": "Reasoning stays historical, decisions carry forward: an OpenCode plugin that keeps the model's full reasoning in the session record for the user to view, but replaces raw deliberation in outgoing requests with a brief of what was doubted, tried and concluded — so the model never re-reasons the same doubt. No prompt, effort or sampling change; the model reasons at full strength, exactly as designed.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src/index.js",
+    "src/brief.mjs",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "reasoning",
+    "context",
+    "smartbriefs"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nextark/mg3-smartbriefs.git"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
