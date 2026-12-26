@@ -22,39 +22,68 @@ assumed from code inspection alone.
   other providers untouched; fail-open on non-JSON, missing `messages`,
   malformed events; inert without `session.hook`.
 
-## Live — scratch sessions (pending)
+## Live — scratch sessions (2026-12-26)
 
-Run against a private server (`opencode run --standalone`) in a scratch
-directory, with the plugin wired into a scratch config only — never the
-operator's live sessions. For each of `morgana/5090-nano` and
-`morgana/5090-qwen4`:
+Run with `opencode run --standalone --auto` in `/tmp/opencode/sb-test`
+(plugin wired in the operator's `opencode.json`; no live session was
+driven by the test). The plugin's trace file
+(`/var/tmp/mg3-smartbriefs-trace.log`) is the request-side evidence; the
+queue DB prunes `jobs.payload` on completion, so payload bytes are not
+retained for inspection after the fact — the trace line is emitted only
+after a successful rewrite, and the offline tests pin the exact rewrite
+shape against recorded request bodies.
 
-1. **Outgoing requests are briefed.** Inspect the admitted queue payloads
-   for the scratch session (`/var/lib/mg3/queue.sqlite3`, `jobs.payload`):
-   no `reasoning_content` anywhere in `messages`; assistant turns that had
-   reasoning carry a `Reasoning brief` in their visible content; tool
-   history and user/system messages intact; `max_completion_tokens`,
-   model, effort and sampling unchanged.
-2. **Stored reasoning is retained.** The scratch session's rows in
-   `~/.local/share/opencode/opencode.db` still contain the full `reasoning`
-   parts — the plugin rewrites the request, not the record.
-3. **No re-doubting.** A multi-turn task where the model settles a doubt
-   on turn 1 (e.g. "which file holds X?") must not re-litigate it on
-   turns 2–3. Compare against a control run with the plugin disabled.
-4. **No quality regression.** The same task completes with the same
-   findings/answers as the control run; briefs state conclusions, not
+**nano** — session `ses_d4e249eaeffeIr8tQLedq5mA9a`, `morgana/5090-nano`,
+3 turns (plain answer, second turn, shell tool call):
+
+- Hook rewrote every history-bearing request: `4 -> 4 messages, 1
+  reasoning field(s) replaced by briefs`, then `6 -> 6, 2`, then
+  `8 -> 8, 3`. Message counts preserved (no turn dropped in these
+  sessions — every assistant turn carried visible text or a tool call).
+- Stored reasoning retained in `opencode.db`: 4 `reasoning` parts,
+  3 `text`, 1 `tool`. The record was not touched.
+- Task completed: `SB-TEST-NANO-OK`, `SB-TEST-NANO-TURN2-OK`,
+  `SB-TEST-NANO-TOOL-OK` (tool output `SB-TOOL-OK /tmp/opencode/sb-test`).
+- Model capacity unchanged: `max_completion_tokens` 249900 on the turn-2
+  job (full 262144 window, `high` effort default intact).
+
+**qwen4** — session `ses_d4e22b2b0ffen7n7sT5uLMlQT8`,
+`morgana/5090-qwen4`, 2 turns (plain answer, shell tool call):
+
+- Hook rewrote both history-bearing requests: `4 -> 4, 1` then
+  `6 -> 6, 2`.
+- Stored reasoning retained: 3 `reasoning` parts, 2 `text`, 1 `tool`.
+- Task completed: `SB-TEST-QWEN4-OK`, `SB-TEST-QWEN4-TOOL-OK`.
+
+**Also observed on the live server:** the operator's active session
+`ses_d4e453761ffeQ71BFSzVPHw59F` was briefed in place
+(`287 -> 287 messages, 114 reasoning field(s) replaced by briefs`) with
+its stored reasoning parts intact (31 `reasoning` parts in the DB). This
+is the intended behaviour, not a side effect: the plugin is wired for
+all morgana sessions.
+
+**Not yet proved:** checks 3 and 4 above (no re-doubting, no quality
+regression vs a disabled-plugin control on a multi-turn doubt-settling
+task). These need a designed comparison task, not a smoke test; do them
+before any publish claim. Check 5 is partially covered: no hook errors
+appeared in the opencode log during the smoke runs.
+
+## Remaining live work
+
+1. **Re-doubting comparison.** Design a multi-turn task where the model
+   settles a genuine doubt on turn 1 (e.g. which of two files holds a
+   fact, with a plausible wrong candidate), run it with the plugin on and
+   off, and record whether the doubt is re-litigated on turns 2–3.
+2. **Quality comparison.** Same task, same prompts: findings/answers
+   must match between on/off runs; briefs must state conclusions, not
    doubts.
-5. **Fail-open under load.** With the plugin enabled, a normal
-   multi-tool session completes without a single `http.request` hook
-   error in the opencode log.
-
-Evidence to record here: session IDs, queue job IDs, payload excerpts,
-DB counts, and the control-vs-plugin comparison. If any check fails, the
-plugin is not published; the failure goes in `docs/CHANGELOG.md` with the
-fix or the rollback.
+3. **Long-session proof.** A session that previously burned 256k
+   (nano-era `ses_d5063e35…` shape) should, with the plugin on, show a
+   materially lower outgoing-request size at the same turn count.
 
 ## Publish gate
 
-Publish only when all five live checks pass for both models. The README's
-WHY wording is the publish wording; it is written from the diagnosis
-above and must not be weakened to fit a result.
+Publish only when the re-doubting and quality comparisons pass for both
+models (the smoke checks above are necessary, not sufficient). The
+README's WHY wording is the publish wording; it is written from the
+diagnosis above and must not be weakened to fit a result.

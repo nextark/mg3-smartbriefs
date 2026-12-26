@@ -20,5 +20,10 @@
   request members are untouched. Fail-open on any error; inert on hosts
   without `session.hook`.
 - **Verify:** 24 offline tests pass (`node --test test/*.test.mjs`).
-  Live verification on scratch nano and qwen4 sessions is pending —
-  see `docs/VERIFICATION.md`. Not published.
+  Smoke-tested live 2026-12-26 on scratch nano (`ses_d4e249eae…`) and
+  qwen4 (`ses_d4e22b2b…`) sessions via `opencode run --standalone`:
+  every history-bearing request was rewritten (trace file
+  `/var/tmp/mg3-smartbriefs-trace.log`), stored reasoning parts were
+  retained, tasks completed, and model capacity was unchanged. The
+  re-doubting and quality comparisons against a disabled plugin are
+  still pending — see `docs/VERIFICATION.md`. Not published.

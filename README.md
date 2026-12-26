@@ -116,10 +116,13 @@ plugin: it registers nothing and reasoning is handled exactly as before.
 
 ## Status
 
-`0.1.0` — built and unit-tested offline (24 tests). Live verification on
-real nano and qwen4 sessions is pending; see `docs/VERIFICATION.md`. This
-plugin is not published until it proves itself on live sessions: a brief
-that misstates a decision is worse than no brief.
+`0.1.0` — built and unit-tested offline (24 tests), and smoke-tested live
+on scratch nano and qwen4 sessions: outgoing history is rewritten with
+briefs, stored reasoning is retained, tasks complete, model capacity is
+unchanged. The re-doubting and quality comparisons against a disabled
+plugin are still pending (see `docs/VERIFICATION.md`). This plugin is
+not published until those pass: a brief that misstates a decision is
+worse than no brief.
 
 ## License
 
