@@ -55,12 +55,14 @@ what it settled. v2 (below) is the current design.
 
 ## Live — v2, model-written summaries (2026-12-26)
 
-The five reasoning-heavy agents (`local`, `swarm-qwen4`, `5090-qwen4`,
-`4090-seppia-qwen4`, `5090-nano`) carry the instruction: end the
-reasoning with a summary, opened by the line `Reasoning summary:`,
-in a few short lines — what was reasoned about, doubted, tried and
-concluded, written every time. Glimmer lanes are untouched, and no model
-settings (limits, effort, prompts of the glimmer lanes) were changed.
+All eight morgana agents carry the instruction: `local`, `swarm-qwen4`,
+`5090-qwen4`, `4090-seppia-qwen4`, `5090-nano` from 0.2.0, plus `build`,
+`plan` and `swarm` (2026-12-26, after live observation showed a nano
+session running under `plan` produced no summaries — coverage is per
+agent, not per model). The instruction: end the reasoning with a
+summary, opened by the line `Reasoning summary:`, in a few short lines —
+what was reasoned about, doubted, tried and concluded, written every
+time. No model settings (limits, effort) were changed.
 
 **Key finding:** both models write the summary as a VISIBLE text part,
 not inside the hidden reasoning channel (qwen4 did this even when the

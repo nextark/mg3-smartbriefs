@@ -1,5 +1,19 @@
 # Changelog — mg3-smartbriefs
 
+## Unreleased — all morgana agents instructed (2026-12-26)
+
+- **In plain terms.** The summary instruction was first added only to the
+  reasoning-heavy lanes. Live observation caught a nano session running
+  under the `plan` agent producing no summaries at all — the instruction
+  is per agent, not per model, and a session can run any model under any
+  agent. `build`, `plan` and `swarm` now carry it too; all eight morgana
+  agents are covered, verified live in the same fantom session
+  (`ses_d4da8abb…`: `Reasoning summary:` text parts appearing, raw
+  reasoning stripped on following turns).
+- **Change:** `opencode.json` only (agent system prompts). No plugin code
+  change. Backups `opencode.json.pre-smartbriefs-allagents-20261226` /
+  `CHANGELOG.md.pre-smartbriefs-allagents-20261226`.
+
 ## 0.2.0-alpha.1 — 2026-12-26 (published to the web as alpha)
 
 - **Published.** Pushed to

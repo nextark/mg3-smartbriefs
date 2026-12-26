@@ -12,7 +12,7 @@
  *   the only thing it ever saw was the doubt, never the decision.
  *
  *   The remedy is a summary the MODEL writes, not one scraped from its
- *   trace. The reasoning-heavy agents are instructed to end their reasoning
+ *   trace. The instructed agents are told to end their reasoning
  *   with a summary of it — what it reasoned about, what it doubted, what it
  *   tried, and what it concluded — opened by `Reasoning summary:`. This
  *   plugin fixes the carrying side at the one seam where it can be fixed:

@@ -17,7 +17,7 @@ has already decided — without constraining how much it thinks.
 
 | | |
 |---|---|
-| **What it is** | An OpenCode plugin (one `http.request` hook) plus one instruction added to reasoning-heavy agents. Zero dependencies. |
+| **What it is** | An OpenCode plugin (one `http.request` hook) plus one instruction added to every morgana agent. Zero dependencies. |
 | **What it solves** | A reasoning model re-reasons the same doubt on every turn, because OpenCode re-sends its full hidden deliberation as history — and counts it toward the context budget. |
 | **How it works** | The model writes a short `Reasoning summary:` of its own reasoning (what it reasoned about, doubted, tried, concluded). The plugin strips the raw deliberation from outgoing requests and carries only that summary forward. The full reasoning stays in the session record, expandable by you. |
 | **What it does not do** | It does not cap output, lower effort, or change sampling. The model reasons at full strength, exactly as designed. |
@@ -140,8 +140,13 @@ opencode plugin add github:nextark/mg3-smartbriefs
 Or as a local directory: clone the repo and point `plugins` at it
 (`"/absolute/path/to/mg3-smartbriefs"`).
 
-Then add the summary instruction to your reasoning-heavy agents'
-system prompts (one line, appended):
+Then add the summary instruction to your agents' system prompts
+(one line, appended) — in the author's setup, to every agent whose
+model runs on the morgana provider (build, plan, swarm, local,
+swarm-qwen4, 5090-qwen4, 4090-seppia-qwen4, 5090-nano). Coverage is
+per agent, not per model: a session can run any morgana model under
+any agent (e.g. nano under `plan`), so model-keyed coverage leaves
+gaps.
 
 ```text
 Before you answer or call a tool, end your reasoning with a summary of it, opened by the line `Reasoning summary:`, in a few short lines: what you reasoned about, what you doubted, what you tried, and what you concluded. Write it every time, even for a trivial task — the summary is what survives: the full deliberation stays in the session record for the user to view, but only your summary is carried forward into later turns, so a settled doubt is never re-reasoned. Reason as fully as you need to first; the summary is a record of the reasoning, not a substitute for it.
@@ -149,8 +154,9 @@ Before you answer or call a tool, end your reasoning with a summary of it, opene
 
 The plugin alone (without the instruction) still strips raw reasoning,
 but carries nothing forward — the instruction is what makes briefs
-exist. Glimmer-tier agents that rarely produce long deliberation do not
-need it.
+exist. Agents that rarely produce long deliberation do not strictly
+need it, but there is no downside to adding it everywhere: the summary
+is a record, not a substitute.
 
 ## Configuration
 

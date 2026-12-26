@@ -12,7 +12,7 @@
  *   only thing it ever saw was the doubt, never the decision.
  *
  *   The remedy is a summary the MODEL writes, not one scraped from its
- *   trace. The reasoning-heavy agents are instructed to end each reasoning
+ *   trace. The instructed agents are told to end each reasoning
  *   with a brief summary of it — what it reasoned about, what it doubted,
  *   what it tried, and what it concluded. This module carries THAT summary
  *   forward and drops the raw deliberation.
@@ -53,7 +53,7 @@ export const REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_te
 // conclusion. 640 chars ≈ 160 tokens.
 export const DEFAULT_BRIEF_MAX_CHARS = 640
 
-// The prefix the reasoning-heavy agents are instructed to open their summary
+// The prefix instructed agents are told to open their summary
 // with. A visible text part beginning with it, or the text after its LAST
 // occurrence inside a reasoning field, is the model's own brief. Anything
 // else is ordinary answer text / deliberation and is never carried forward.
@@ -62,7 +62,7 @@ export const BRIEF_PREFIX = "Reasoning summary:"
 /**
  * Extract the model's own brief from an assistant message's visible content.
  *
- * The reasoning-heavy agents write their summary as a visible text part
+ * Instructed agents write their summary as a visible text part
  * beginning `Reasoning summary:` (live evidence: qwen4 does this even when
  * instructed to write it in the reasoning). The brief is that text, verbatim,
  * whitespace-collapsed and hard-capped at `maxChars` on a word edge.
