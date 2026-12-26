@@ -144,16 +144,18 @@ function isEmptyContent(content) {
 
 /**
  * Rewrite one assistant history message for the outgoing request: hidden
- * reasoning fields are removed. The model's own summary — a visible text
- * part beginning `Reasoning summary:` — is already visible content, so it
- * is kept as the turn's content and the deliberation behind it is dropped.
- * Non-assistant messages pass through untouched.
+ * reasoning fields are removed. The model's own summary — a `Reasoning
+ * summary:` in visible text or in a reasoning field — is carried as the
+ * turn's visible content, and the deliberation behind it is dropped. A
+ * visible summary is kept verbatim; a reasoning-channel summary is moved
+ * into the visible content. Non-assistant messages pass through untouched.
  *
- * A turn whose only content is reasoning with no tool calls is DROPPED (it
- * says nothing once the reasoning is gone). A turn with tool calls always
- * keeps its calls, whether or not it carried a summary.
+ * A turn whose only content is reasoning with no tool calls is DROPPED
+ * unless it carries a summary, in which case the summary becomes the
+ * turn's content. A turn with tool calls always keeps its calls.
  *
  * @param {object} message one wire message
+ * @param {number} [briefMaxChars] cap for reasoning-channel summaries
  * @returns {object|null} the rewritten message, or null to drop it
  */
 export function briefMessage(message, briefMaxChars = DEFAULT_BRIEF_MAX_CHARS) {
@@ -171,14 +173,9 @@ export function briefMessage(message, briefMaxChars = DEFAULT_BRIEF_MAX_CHARS) {
     if (isEmptyContent(stripped.content) && !hasToolCalls(stripped)) return null
     return stripped
   }
-  if (isEmptyContent(stripped.content) && !hasToolCalls(stripped)) {
-    // Reasoning-only turn whose only content was its deliberation: the
-    // summary becomes the turn's visible content, so the turn still says
-    // something. Without a summary this branch drops the turn above.
-    return appendSummaryTo(stripped, brief)
-  }
   // Visible-channel summary: already the turn's content — keep verbatim.
   // Reasoning-channel summary: move it into the visible content, capped.
+  // Reasoning-only turn with a summary: the summary becomes its content.
   return appendSummaryTo(stripped, brief)
 }
 
