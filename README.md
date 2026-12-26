@@ -12,14 +12,20 @@ has already decided — without constraining how much it thinks.
 > [Verified live](#verified-live) — but the controlled re-doubting /
 > quality comparison against a disabled plugin is still pending. If you
 > adopt it, keep the trace file on and report what you see.
+>
+> 0.3.0-alpha.1 (2026-12-26): the instruction is now injected by the
+> plugin itself — invisibly, for MoE models only — and stripped again
+> from the request. No global/agent prompt. The model-written brief is
+> now a settlement ledger (`SETTLED:` / `AVOID:` / `GAP:`, at most
+> four lines), not a prose summary.
 
 ## At a glance
 
 | | |
 |---|---|
-| **What it is** | An OpenCode plugin (one `http.request` hook) plus one instruction added to every morgana agent. Zero dependencies. |
+| **What it is** | An OpenCode plugin (two `session.hook` hooks: `experimental.step` to inject the instruction once, `http.request` to carry ledgers forward and strip the injection again). Zero dependencies. No global/agent prompt. |
 | **What it solves** | A reasoning model re-reasons the same doubt on every turn, because OpenCode re-sends its full hidden deliberation as history — and counts it toward the context budget. |
-| **How it works** | The model writes a short `Reasoning summary:` of its own reasoning (what it reasoned about, doubted, tried, concluded). The plugin strips the raw deliberation from outgoing requests and carries only that summary forward. The full reasoning stays in the session record, expandable by you. |
+| **How it works** | The plugin injects — invisibly, for MoE models only — an instruction to end reasoning with a settlement ledger (at most four `SETTLED:` / `AVOID:` / `GAP:` lines). The plugin strips the raw deliberation from outgoing requests, carries only that ledger forward, and strips the injected instruction again. The full reasoning stays in the session record, expandable by you. |
 | **What it does not do** | It does not cap output, lower effort, or change sampling. The model reasons at full strength, exactly as designed. |
 
 ## The problem, in one picture
@@ -52,36 +58,49 @@ OpenCode handles what the model produced.
 
 ## How it works
 
-On every primary model request, the plugin rewrites assistant history —
-and **only** assistant history:
+The plugin owns both halves of the carrying side:
 
-1. **The model writes its own summary.** Reasoning-heavy agents are
-   instructed to end their reasoning with a summary, opened by the line
-   `Reasoning summary:`, in a few short lines: what they reasoned about,
-   what they doubted, what they tried, and what they concluded — written
-   every time, even for a trivial task. This is a record of the
-   reasoning, never a substitute for it.
-2. **Raw reasoning is removed** from the outgoing request
-   (`reasoning_content`, `reasoning`, `reasoning_text`).
-3. **The model's own summary is carried forward instead.** Where the model
+1. **Injection.** On the first step of a session the plugin admits a
+   synthetic message (`ctx.session.synthetic`, `resume: false`) carrying
+   the ledger instruction — the same invisible channel mg3-smartcompact
+   uses. The `experimental.step` hook fires before `inbox.promote` and is
+   awaited, so the instruction reaches the same step's request. Scope is
+   per **model**: MoE ids only (`morgana/5090-qwen4`,
+   `morgana/4090-seppia-qwen4`, `morgana/5090-nano`, configurable via
+   `options.models`). A non-MoE model never sees the instruction — it is
+   stripped before the first request. The instruction is not a global or
+   agent prompt.
+2. **The model writes its own ledger.** At most four terse lines, each
+   `SETTLED: <doubt> — <decision>`, `AVOID: <step not to redo>` or
+   `GAP: <unsettled doubt>`, written at the end of the reasoning — a
+   record of settlements, never a substitute for reasoning, and never a
+   prose narration of what was done (prose summaries were tried first and
+   rejected on live evidence: they lengthened deliberation and still
+   re-derived the rule on recall turns).
+3. **Raw reasoning is removed** from the outgoing request
+   (`reasoning_content`, `reasoning`, `reasoning_text`), and the injected
+   instruction is stripped again from every request after the delivering
+   one.
+4. **The model's own ledger is carried forward instead.** Where the model
    writes it — inside the reasoning or as a visible text part (live
    evidence shows both models use the visible channel) — does not matter:
-   the plugin takes only that summary, as the turn's visible content,
-   capped when it moves one from the reasoning channel (default 640
-   characters, ~160 tokens) so an over-written summary still cannot leak
-   a verbose trace forward. If the model wrote no summary, nothing is
-   carried forward: **the plugin never invents a brief from the
+   the plugin takes only the last contiguous ledger block, as the turn's
+   visible content, capped at 240 characters (~60 tokens) when it moves
+   one from the reasoning channel, so an over-written ledger still cannot
+   leak a verbose trace forward. If the model wrote no ledger, nothing is
+   carried forward: **the plugin never invents one from the
    deliberation.** Only the model knows what it doubted and what it
    settled.
-4. **Tool history is byte-identical.** A reasoning-only turn that carries
-   tool calls keeps its calls and gains a brief as its content, so the
+5. **Tool history is byte-identical.** A reasoning-only turn that carries
+   tool calls keeps its calls and gains a ledger as its content, so the
    tool result that follows still has its call. A reasoning-only turn
    with no calls is dropped — it says nothing once the reasoning is
    gone.
-5. **The stored session record is never touched.** Reasoning parts stay
+6. **The stored session record is never touched.** Reasoning parts stay
    in the database, expandable and viewable by the user. The model simply
    never sees its own deliberation again, because it has already
-   reasoned it.
+   reasoned it. (The injected instruction stays in the record too — as a
+   synthetic message — but never re-enters a request.)
 
 The result: the next turn sees *the decision*, stated plainly, instead of
 the deliberation that produced it. The model stops re-doubting settled
@@ -92,6 +111,13 @@ questions, and the context it is sent holds conclusions, not commentary.
 Tested with `opencode run --standalone --auto` in a scratch directory on
 2026-12-26, plugin wired into the local config. Full method and evidence
 in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+
+The two sessions below used the superseded prose-summary design
+(0.2.0-alpha.1, instruction in agent prompts). They are kept because they
+proved the two facts 0.3.0 still relies on: both models write settlement
+text as a visible text part, and raw reasoning is stripped while the
+stored record is retained. The controlled gate for the ledger design is
+still pending (see below).
 
 **qwen4** — session `ses_d4deb5770ffe5HKiFduemu11Ma`
 (`morgana/5090-qwen4`), 2 turns:
@@ -118,9 +144,20 @@ in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
   then the correct output `SB-TOOL-OK /tmp/opencode/sb-test`. Trace:
   `6 -> 6, 2 stripped`.
 
-**31/31 offline tests pass** (`node --test test/*.test.mjs`): both
-summary channels, last-marker-wins, hard cap, all three reasoning-field
-spellings, tool-history byte-identity, purity, hook scoping, fail-open.
+**38/38 offline tests pass** (`node --test test/*.test.mjs`): both
+ledger channels, last-block-wins, 4-line and 240-char caps, all three
+reasoning-field spellings, tool-history byte-identity, purity, hook
+scoping, injection once-and-only-once, MoE/non-MoE strip, fail-open.
+
+**Injection/strip, live-proved 2026-12-26** (scratch nano
+`ses_d4d3b36a2ffe0L4z41MoD2rq8P`, no global instruction anywhere): the
+step hook injected the sentinel-prefixed instruction as a no-wake
+synthetic; the first request delivered it (`instruction delivered once
+to morgana/5090-nano`); the second request was briefed with reasoning
+stripped and the instruction stripped again. A wire probe first proved
+synthetics reach the OpenAI-shaped body as plain `{role:"user",
+content}` with metadata dropped — hence the sentinel in the content, not
+a metadata tag, is the strip marker.
 
 **Not yet proved (the alpha caveat):** a controlled comparison against a
 disabled plugin on a multi-turn doubt-settling task (does re-doubting
@@ -140,23 +177,12 @@ opencode plugin add github:nextark/mg3-smartbriefs
 Or as a local directory: clone the repo and point `plugins` at it
 (`"/absolute/path/to/mg3-smartbriefs"`).
 
-Then add the summary instruction to your agents' system prompts
-(one line, appended) — in the author's setup, to every agent whose
-model runs on the morgana provider (build, plan, swarm, local,
-swarm-qwen4, 5090-qwen4, 4090-seppia-qwen4, 5090-nano). Coverage is
-per agent, not per model: a session can run any morgana model under
-any agent (e.g. nano under `plan`), so model-keyed coverage leaves
-gaps.
-
-```text
-Before you answer or call a tool, end your reasoning with a summary of it, opened by the line `Reasoning summary:`, in a few short lines: what you reasoned about, what you doubted, what you tried, and what you concluded. Write it every time, even for a trivial task — the summary is what survives: the full deliberation stays in the session record for the user to view, but only your summary is carried forward into later turns, so a settled doubt is never re-reasoned. Reason as fully as you need to first; the summary is a record of the reasoning, not a substitute for it.
-```
-
-The plugin alone (without the instruction) still strips raw reasoning,
-but carries nothing forward — the instruction is what makes briefs
-exist. Agents that rarely produce long deliberation do not strictly
-need it, but there is no downside to adding it everywhere: the summary
-is a record, not a substitute.
+Nothing else to configure. The instruction is injected by the plugin,
+once per session, for MoE models only — there is no prompt to add to
+any agent, and no downside to leaving non-MoE models untouched: they
+never see it. (Older versions of this plugin required the instruction
+in agent system prompts; 0.3.0 removes that requirement — the live
+config was audited and every agent prompt's copy deleted.)
 
 ## Configuration
 
@@ -167,7 +193,7 @@ is a record, not a substitute.
       "package": "/path/to/mg3-smartbriefs",
       "options": {
         "providerID": "morgana",
-        "briefMaxChars": 640,
+        "ledgerMaxChars": 240,
         "traceFile": "/var/tmp/mg3-smartbriefs-trace.log"
       }
     }
@@ -177,8 +203,11 @@ is a record, not a substitute.
 
 - `providerID` — the only provider whose requests are rewritten
   (default `"morgana"`).
-- `briefMaxChars` — hard cap on a brief moved from the reasoning channel
-  (default `640`).
+- `ledgerMaxChars` — hard cap on a ledger moved from the reasoning channel
+  (default `240`, ≈ 60 tokens). The legacy `briefMaxChars` option is still
+  honoured as a fallback.
+- `models` — provider-qualified model ids eligible for the injected
+  instruction (default the three morgana MoE models).
 - `traceFile` — optional append-only log of rewrites. Recommended while
   trialling an alpha.
 
@@ -187,9 +216,10 @@ plugin: it registers nothing and reasoning is handled exactly as before.
 
 ## What this plugin does not do
 
-- **It does not constrain the model.** The summary instruction asks for a
-  record of the reasoning, never a substitute for it. No effort level, no
-  sampling change. Reasoning runs at full strength, exactly as designed.
+- **It does not constrain the model.** The injected instruction asks for a
+  record of settlements, never a substitute for reasoning. No effort
+  level, no sampling change. Reasoning runs at full strength, exactly as
+  designed.
 - **It does not delete history.** Stored reasoning remains in the session
   record for the user to view.
 - **It does not touch tool history, user/system messages, or any other
@@ -201,9 +231,14 @@ plugin: it registers nothing and reasoning is handled exactly as before.
 
 ## How it works, under the hood
 
-A single `http.request` hook, registered for the configured provider by
-default. The hook clones the request, parses the JSON body, rewrites
-`messages` with the pure transform in `src/brief.mjs`, and replaces
+Two `session.hook` hooks. `experimental.step` injects the instruction
+once per session (first step, `resume: false`, tagged
+`metadata.smartbriefs.kind="instruction"`); the `http.request` hook,
+registered for the configured provider by default, clones the request,
+parses the JSON body, strips injected-instruction messages by the
+content sentinel (synthetics reach the body as plain user content with
+metadata dropped — proved by a live wire probe), rewrites `messages`
+with the pure transform in `src/brief.mjs`, and replaces
 `event.request` only when a rewrite actually happened. The pure
 transform is dependency-free and unit-tested against recorded request
 shapes; the plugin layer is tested against a fake host context.
@@ -215,12 +250,12 @@ the model is given its own conclusion instead of its deliberation.
 
 ## Status
 
-`0.2.0-alpha.1` (2026-12-26) — briefs are model-written, not scraped.
-Live-verified on scratch nano and qwen4 sessions (see above); the
-controlled re-doubting and quality comparisons are the remaining gate
-before a non-alpha release. See
-[`docs/VERIFICATION.md`](docs/VERIFICATION.md) and
-[`CHANGELOG.md`](CHANGELOG.md).
+`0.3.0-alpha.1` (2026-12-26) — plugin-injected settlement ledger, MoE
+only, stripped again from the request; no global/agent prompt.
+Live-proved for injection and stripping (see above); the controlled
+re-doubting and quality comparisons are the remaining gate before a
+non-alpha release. See [`docs/VERIFICATION.md`](docs/VERIFICATION.md)
+and [`CHANGELOG.md`](CHANGELOG.md).
 
 ## License
 

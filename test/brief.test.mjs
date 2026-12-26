@@ -1,135 +1,141 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {
-  extractBrief,
+  extractLedger,
+  ledgerBlock,
   briefMessage,
   briefMessages,
   briefRequestBody,
-  BRIEF_PREFIX,
-  DEFAULT_BRIEF_MAX_CHARS,
+  DEFAULT_LEDGER_MAX_CHARS,
+  LEDGER_MAX_LINES,
 } from "../src/brief.mjs"
 
 // The failure class these pin: raw deliberation ("but wait… should I…?")
 // must never be carried forward as history, while the DECISION it produced
-// must survive — in visible content, small, and attached to the turn that
-// made it. Tool history and non-assistant messages must be byte-identical.
-// The brief is the MODEL'S OWN summary (opened by BRIEF_PREFIX, in the
-// reasoning channel or as a visible text part); the plugin never invents
-// one from the trace.
+// must survive — as a terse SETTLED:/AVOID:/GAP: ledger, attached to the
+// turn that made it. Tool history and non-assistant messages must be
+// byte-identical. The ledger is the MODEL'S OWN; the plugin never invents
+// one from the trace, and prose before the first ledger line is never
+// carried (live evidence: prose summaries narrate what history already
+// shows and still re-derive the rule on recall turns).
 
 const TOOL_CALLS = [
   { id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"a.go"}' } },
 ]
 
-const SUMMARY =
-  "Reasoning summary: doubted whether HANDOVER or the plan held the prior attempt; tried both; concluded the plan file LOAD_ADAPTIVE_COMPACTION_DEFERRED.md holds the failure evidence, so I read it first."
-const SUMMARY_BODY = SUMMARY.slice(BRIEF_PREFIX.length + 1)
+const LEDGER =
+  "SETTLED: doubted whether HANDOVER or the plan held the prior attempt — the plan file holds it\n" +
+  "AVOID: re-grepping the whole tree for the plan path"
+const LEDGER_REASONING =
+  "Should I read HANDOVER first? But wait, maybe grep is faster. I doubt the plan file exists. " +
+  "It is in the plan file, so I read it first.\n" + LEDGER
 
-test("extractBrief carries the model's own end-of-reasoning summary (string form)", () => {
-  const trace = "Should I read HANDOVER first? But wait, maybe grep is faster. I doubt the plan file exists. " + SUMMARY
-  assert.equal(extractBrief(trace), SUMMARY_BODY)
+test("ledgerBlock extracts the last contiguous ledger block", () => {
+  assert.equal(ledgerBlock(LEDGER_REASONING), LEDGER)
+  assert.equal(ledgerBlock("no ledger here\njust deliberation"), "")
+  assert.equal(ledgerBlock(""), "")
+  assert.equal(ledgerBlock(null), "")
+  assert.equal(ledgerBlock("SETTLED:"), "") // tag with no text is not a line
+  assert.equal(ledgerBlock("settled: lowercase tag"), "") // tags are uppercase
 })
 
-test("extractBrief carries a visible text-part summary (message form)", () => {
-  assert.equal(extractBrief({ role: "assistant", content: SUMMARY }), SUMMARY_BODY)
+test("ledgerBlock keeps only the LAST block — earlier drafts are superseded", () => {
+  const text = "SETTLED: early draft — read HANDOVER first\nMore doubt, then I change my mind.\n" + LEDGER
+  assert.equal(ledgerBlock(text), LEDGER)
+})
+
+test("ledgerBlock stops the block at the first non-ledger line", () => {
+  // A non-ledger line ends the block; only the LAST block is kept.
+  assert.equal(ledgerBlock("SETTLED: doubted X — concluded Y\nprose after the ledger\nSETTLED: no\n"), "SETTLED: no")
+  assert.equal(ledgerBlock("SETTLED: doubted X — concluded Y\ntrailing prose"), "SETTLED: doubted X — concluded Y")
+})
+
+test("ledgerBlock keeps at most 4 lines, dropping the earliest", () => {
+  const six = ["SETTLED: one", "SETTLED: two", "SETTLED: three", "SETTLED: four", "SETTLED: five", "SETTLED: six"].join("\n")
+  assert.equal(LEDGER_MAX_LINES, 4)
+  assert.equal(ledgerBlock(six), "SETTLED: three\nSETTLED: four\nSETTLED: five\nSETTLED: six")
+})
+
+test("ledgerBlock caps at 240 chars by dropping earliest lines, then truncating on a word edge", () => {
+  assert.equal(DEFAULT_LEDGER_MAX_CHARS, 240)
+  const longLine = "SETTLED: " + "word ".repeat(60).trim()
+  const block = ledgerBlock(`AVOID: short\n${longLine}`, 60)
+  assert.ok(block.length <= 60, `block ${block.length} exceeds cap: ${block}`)
+  assert.ok(block.startsWith("SETTLED:"), "earliest line dropped, longest kept")
+  assert.ok(!block.includes("\n"), "single line after earliest-line drop")
+})
+
+test("extractLedger carries a reasoning-channel ledger, never the deliberation", () => {
+  assert.equal(extractLedger(LEDGER_REASONING), LEDGER)
+  const msg = { role: "assistant", content: "Reading.", reasoning_content: LEDGER_REASONING }
+  assert.equal(extractLedger(msg), LEDGER)
+})
+
+test("extractLedger prefers a visible text-part ledger over a reasoning-channel one", () => {
+  const msg = {
+    role: "assistant",
+    content: "SETTLED: visible — concluded Y",
+    reasoning_content: "Deliberation.\nSETTLED: reasoning — concluded Z",
+  }
+  assert.equal(extractLedger(msg), "SETTLED: visible — concluded Y")
   assert.equal(
-    extractBrief({ role: "assistant", content: [{ type: "text", text: SUMMARY }] }),
-    SUMMARY_BODY,
+    extractLedger({ role: "assistant", content: [{ type: "text", text: LEDGER }] }),
+    LEDGER,
   )
 })
 
-test("extractBrief prefers a visible summary over a reasoning-channel one", () => {
-  const msg = {
-    role: "assistant",
-    content: "Reasoning summary: visible one.",
-    reasoning_content: "Deliberation. Reasoning summary: reasoning one.",
-  }
-  assert.equal(extractBrief(msg), "visible one.")
-})
-
-test("extractBrief falls back to a summary inside a reasoning field", () => {
-  const msg = {
-    role: "assistant",
-    content: "Reading.",
-    reasoning_content: "Deliberation. Reasoning summary: reasoning one.",
-  }
-  assert.equal(extractBrief(msg), "reasoning one.")
-})
-
-test("extractBrief returns empty when the model wrote no summary", () => {
-  assert.equal(extractBrief("Should I read HANDOVER first? I doubt the plan exists. I will read HANDOVER."), "")
-  assert.equal(extractBrief(""), "")
-  assert.equal(extractBrief("   \n  "), "")
-  assert.equal(extractBrief(null), "")
-  assert.equal(extractBrief(undefined), "")
-  assert.equal(extractBrief(42), "")
-  assert.equal(extractBrief("Deliberation. Reasoning summary:"), "") // marker, no summary
-  assert.equal(extractBrief({ role: "assistant", content: "Plain answer." }), "")
-  assert.equal(extractBrief({ role: "assistant", content: "Plain answer.", reasoning_content: "Plain deliberation." }), "")
-  // Text after the LAST marker is the summary by definition — even when it
-  // records a residual doubt. The marker is the boundary; nothing after it
-  // is deliberation.
+test("extractLedger returns empty when the model wrote no ledger", () => {
+  assert.equal(extractLedger("Should I read HANDOVER first? I doubt the plan exists. I will read HANDOVER."), "")
+  assert.equal(extractLedger(""), "")
+  assert.equal(extractLedger("   \n  "), "")
+  assert.equal(extractLedger(null), "")
+  assert.equal(extractLedger(undefined), "")
+  assert.equal(extractLedger(42), "")
+  assert.equal(extractLedger({ role: "assistant", content: "Plain answer." }), "")
   assert.equal(
-    extractBrief({ role: "assistant", content: "x", reasoning_content: "Reasoning summary: draft. Then I doubted again." }),
-    "draft. Then I doubted again.",
+    extractLedger({ role: "assistant", content: "Plain answer.", reasoning_content: "Plain deliberation." }),
+    "",
   )
+  // Prose that merely quotes the tag words is not a ledger line.
+  assert.equal(extractLedger("I settled on reading HANDOVER, and avoided grep."), "")
 })
 
-test("extractBrief takes only the LAST marker — earlier drafts are superseded", () => {
-  const trace = "Reasoning summary: early draft, read HANDOVER. More doubt. Reasoning summary: final: the plan file holds the evidence."
-  assert.equal(extractBrief(trace), "final: the plan file holds the evidence.")
-})
-
-test("extractBrief collapses whitespace and is hard-capped on a word edge", () => {
-  const long = "Reasoning summary: " + Array.from({ length: 40 }, (_, i) => `doubted candidate ${i} and tried it`).join(" ")
-  const brief = extractBrief(long, 160)
-  assert.ok(brief.length <= 160, `brief ${brief.length} chars exceeds cap`)
-  assert.ok(!brief.includes("\n"), "whitespace collapsed")
-  // The cap applies to the summary body alone (the prefix is re-added by briefMessage).
-  assert.ok(brief.length <= 160)
-})
-
-test("extractBrief keeps a summary that fits the default cap verbatim", () => {
-  assert.equal(DEFAULT_BRIEF_MAX_CHARS, 640)
-  assert.equal(extractBrief(SUMMARY), SUMMARY_BODY)
-})
-
-test("briefMessage moves a reasoning-channel summary into visible content", () => {
+test("briefMessage moves a reasoning-channel ledger into visible content", () => {
   const msg = {
     role: "assistant",
     content: "The prior attempt failed on RAM.",
-    reasoning_content: "Hmm, was it RAM or throttling? But wait, the changelog says both. Reasoning summary: doubted whether the failure was RAM or throttling; tried the changelog and git log; concluded RAM exhaustion is the first failure, so I report that.",
+    reasoning_content:
+      "Hmm, was it RAM or throttling? But wait, the changelog says both. " +
+      "\nSETTLED: doubted whether the failure was RAM or throttling — concluded RAM exhaustion first",
   }
   const out = briefMessage(msg)
   assert.ok(!("reasoning_content" in out))
   assert.match(out.content, /The prior attempt failed on RAM\./)
-  assert.match(out.content, /^Reasoning summary: doubted whether the failure was RAM or throttling/m)
-  assert.match(out.content, /concluded RAM exhaustion is the first failure/)
+  assert.match(out.content, /SETTLED: doubted whether the failure was RAM or throttling — concluded RAM exhaustion first/)
   assert.ok(!out.content.includes("Hmm, was it RAM"), "deliberation must not leak forward")
-  // input untouched
-  assert.equal(msg.reasoning_content.includes("Hmm"), true)
+  assert.ok(!out.content.includes("but wait"), "deliberation must not leak forward")
+  assert.equal(msg.reasoning_content.includes("Hmm"), true) // input untouched
 })
 
-test("briefMessage keeps a visible summary verbatim and never duplicates it", () => {
+test("briefMessage keeps a visible ledger verbatim and never duplicates it", () => {
   const msg = {
     role: "assistant",
-    content: "Reasoning summary: doubted X; concluded Z.",
+    content: "SETTLED: doubted X — concluded Z.",
     reasoning_content: "raw deliberation, but wait…",
   }
   const out = briefMessage(msg)
-  assert.equal(out.content, "Reasoning summary: doubted X; concluded Z.")
+  assert.equal(out.content, "SETTLED: doubted X — concluded Z.")
   assert.ok(!("reasoning_content" in out))
-  // Array form: summary part kept, no second summary appended.
   const arr = briefMessage({
     role: "assistant",
-    content: [{ type: "text", text: "Reasoning summary: doubted X; concluded Z." }],
+    content: [{ type: "text", text: "SETTLED: doubted X — concluded Z." }],
     reasoning_content: "raw",
   })
   assert.equal(arr.content.length, 1)
-  assert.equal(arr.content[0].text, "Reasoning summary: doubted X; concluded Z.")
+  assert.equal(arr.content[0].text, "SETTLED: doubted X — concluded Z.")
 })
 
-test("briefMessage carries NO brief when the model wrote no summary", () => {
+test("briefMessage carries NO ledger when the model wrote none", () => {
   const out = briefMessage({
     role: "assistant",
     content: "Answer.",
@@ -137,41 +143,46 @@ test("briefMessage carries NO brief when the model wrote no summary", () => {
   })
   assert.equal(out.content, "Answer.")
   assert.ok(!("reasoning_content" in out))
-  assert.ok(!out.content.includes("Reasoning summary"))
+  assert.ok(!out.content.includes("SETTLED"))
 })
 
 test("briefMessage strips reasoning from tool-call turns and keeps the calls verbatim", () => {
   const msg = {
     role: "assistant",
     content: "",
-    reasoning_content: "I doubt the file exists. I will read it to check. Reasoning summary: doubted the file exists; tried a read to check; concluded it exists, so I read it.",
+    reasoning_content:
+      "I doubt the file exists. I will read it to check.\nSETTLED: doubted the file exists — concluded it exists, so I read it",
     tool_calls: TOOL_CALLS,
   }
   const out = briefMessage(msg)
   assert.ok(!("reasoning_content" in out))
   assert.deepEqual(out.tool_calls, TOOL_CALLS)
-  assert.equal(out.content, "Reasoning summary: doubted the file exists; tried a read to check; concluded it exists, so I read it.")
+  assert.equal(out.content, "SETTLED: doubted the file exists — concluded it exists, so I read it")
 })
 
 test("briefMessage keeps a reasoning-only turn WITH tool calls (never breaks tool history)", () => {
-  const msg = { role: "assistant", reasoning_content: "Start with the docs. Reasoning summary: doubted where to start; concluded the docs first, so I read them.", tool_calls: TOOL_CALLS }
+  const msg = {
+    role: "assistant",
+    reasoning_content: "Start with the docs.\nSETTLED: doubted where to start — concluded the docs first, so I read them",
+    tool_calls: TOOL_CALLS,
+  }
   const out = briefMessage(msg)
   assert.notEqual(out, null)
   assert.deepEqual(out.tool_calls, TOOL_CALLS)
-  assert.match(out.content, /^Reasoning summary: doubted where to start/)
+  assert.match(out.content, /^SETTLED: doubted where to start/)
 })
 
-test("briefMessage turns a reasoning-only turn with a summary into a summary turn", () => {
-  const out = briefMessage({ role: "assistant", reasoning_content: "Thinking only. Reasoning summary: concluded Q." })
-  assert.deepEqual(out, { role: "assistant", content: "Reasoning summary: concluded Q." })
+test("briefMessage turns a reasoning-only turn with a ledger into a ledger turn", () => {
+  const out = briefMessage({ role: "assistant", reasoning_content: "Thinking only.\nSETTLED: concluded Q." })
+  assert.deepEqual(out, { role: "assistant", content: "SETTLED: concluded Q." })
 })
 
-test("briefMessage drops a reasoning-only turn with no tool calls and no summary", () => {
+test("briefMessage drops a reasoning-only turn with no tool calls and no ledger", () => {
   assert.equal(briefMessage({ role: "assistant", reasoning_content: "Thinking only." }), null)
   assert.equal(briefMessage({ role: "assistant", reasoning_content: "Thinking only.", content: "" }), null)
 })
 
-test("briefMessage drops the reasoning but keeps content when no summary was written", () => {
+test("briefMessage drops the reasoning but keeps content when no ledger was written", () => {
   const out = briefMessage({
     role: "assistant",
     content: "Answer.",
@@ -182,34 +193,42 @@ test("briefMessage drops the reasoning but keeps content when no summary was wri
 })
 
 test("briefMessage handles sibling reasoning spellings", () => {
-  const out = briefMessage({ role: "assistant", content: "X.", reasoning: "Decided to proceed. Reasoning summary: concluded proceeding is right." })
+  const out = briefMessage({
+    role: "assistant",
+    content: "X.",
+    reasoning: "Decided to proceed.\nSETTLED: concluded proceeding is right",
+  })
   assert.ok(!("reasoning" in out))
-  assert.match(out.content, /Reasoning summary: concluded proceeding is right\./)
-  const out2 = briefMessage({ role: "assistant", content: "X.", reasoning_text: "Decided to proceed. Reasoning summary: concluded proceeding is right." })
+  assert.match(out.content, /SETTLED: concluded proceeding is right/)
+  const out2 = briefMessage({
+    role: "assistant",
+    content: "X.",
+    reasoning_text: "Decided to proceed.\nSETTLED: concluded proceeding is right",
+  })
   assert.ok(!("reasoning_text" in out2))
-  assert.match(out2.content, /Reasoning summary: concluded proceeding is right\./)
+  assert.match(out2.content, /SETTLED: concluded proceeding is right/)
 })
 
 test("briefMessage handles array content", () => {
   const msg = {
     role: "assistant",
     content: [{ type: "text", text: "Visible answer." }],
-    reasoning_content: "I doubted the path, then concluded it is right. Reasoning summary: doubted the path; concluded it is right.",
+    reasoning_content: "I doubted the path, then concluded it is right.\nSETTLED: doubted the path — concluded it is right",
   }
   const out = briefMessage(msg)
   assert.equal(out.content[0].text, "Visible answer.")
-  assert.equal(out.content[1].text, "Reasoning summary: doubted the path; concluded it is right.")
+  assert.equal(out.content[1].text, "SETTLED: doubted the path — concluded it is right")
   assert.ok(!("reasoning_content" in out))
 })
 
-test("briefMessage caps a reasoning-channel summary on a word edge", () => {
+test("briefMessage caps a reasoning-channel ledger on a word edge", () => {
   const out = briefMessage(
-    { role: "assistant", content: "A.", reasoning_content: "Reasoning summary: " + "word ".repeat(40) },
+    { role: "assistant", content: "A.", reasoning_content: "SETTLED: " + "word ".repeat(40) },
     60,
   )
-  const brief = out.content.split("\n")[1]
-  assert.ok(brief.startsWith("Reasoning summary: "))
-  assert.ok(brief.slice("Reasoning summary: ".length).length <= 60, `brief exceeds cap: ${brief}`)
+  const ledgerLine = out.content.split("\n")[1]
+  assert.ok(ledgerLine.startsWith("SETTLED: "))
+  assert.ok(ledgerLine.length <= 60, `ledger exceeds cap: ${ledgerLine}`)
 })
 
 test("briefMessage passes non-assistant messages through by reference", () => {
@@ -224,19 +243,29 @@ test("briefMessage passes non-assistant messages through by reference", () => {
 test("briefMessages rewrites only assistant history and preserves tool history byte-identical", () => {
   const messages = [
     { role: "user", content: "investigate" },
-    { role: "assistant", content: "Reading.", reasoning_content: "Should read HANDOVER first. I will read HANDOVER. Reasoning summary: doubted whether to grep first; concluded HANDOVER links the plan, so I read it first.", tool_calls: TOOL_CALLS },
+    {
+      role: "assistant",
+      content: "Reading.",
+      reasoning_content:
+        "Should read HANDOVER first. I will read HANDOVER.\nSETTLED: doubted whether to grep first — concluded HANDOVER links the plan, so I read it first",
+      tool_calls: TOOL_CALLS,
+    },
     { role: "tool", content: "file body", tool_call_id: "call_1" },
     { role: "assistant", reasoning_content: "Thinking only, no calls." },
-    { role: "assistant", content: "Done.", reasoning_content: "I doubted it, then concluded the work is done. Reasoning summary: doubted the work was done; concluded it was, so I reported done." },
+    {
+      role: "assistant",
+      content: "Done.",
+      reasoning_content: "I doubted it, then concluded the work is done.\nSETTLED: doubted the work was done — concluded it was, so I reported done",
+    },
   ]
   const out = briefMessages(messages)
   assert.equal(out.length, 4) // reasoning-only turn dropped
   assert.equal(out[0], messages[0])
   assert.equal(out[2], messages[2]) // tool history untouched
   assert.ok(!JSON.stringify(out).includes("reasoning_content"))
-  assert.match(out[1].content, /Reasoning summary: doubted whether to grep first/)
+  assert.match(out[1].content, /SETTLED: doubted whether to grep first/)
   assert.deepEqual(out[1].tool_calls, TOOL_CALLS)
-  assert.match(out[3].content, /Reasoning summary: doubted the work was done/)
+  assert.match(out[3].content, /SETTLED: doubted the work was done/)
 })
 
 test("briefRequestBody preserves every other member verbatim", () => {
@@ -245,7 +274,7 @@ test("briefRequestBody preserves every other member verbatim", () => {
     max_completion_tokens: 262144,
     temperature: 1.0,
     tools: [{ type: "function", function: { name: "read" } }],
-    messages: [{ role: "assistant", content: "A.", reasoning_content: "Decided A. Reasoning summary: concluded A." }],
+    messages: [{ role: "assistant", content: "A.", reasoning_content: "Decided A.\nSETTLED: concluded A" }],
   }
   const out = briefRequestBody(body)
   assert.equal(out.max_completion_tokens, 262144)
@@ -253,7 +282,7 @@ test("briefRequestBody preserves every other member verbatim", () => {
   assert.deepEqual(out.tools, body.tools)
   assert.equal(out.model, "5090-nano")
   assert.ok(!("reasoning_content" in out.messages[0]))
-  assert.match(out.messages[0].content, /Reasoning summary: concluded A\./)
+  assert.match(out.messages[0].content, /SETTLED: concluded A/)
   const noMessages = { model: "x" }
   assert.equal(briefRequestBody(noMessages), noMessages) // untouched when nothing to rewrite
   assert.deepEqual(briefRequestBody("not an object"), "not an object")
@@ -261,7 +290,7 @@ test("briefRequestBody preserves every other member verbatim", () => {
 
 test("briefMessages is pure: input array and messages are never mutated", () => {
   const messages = [
-    { role: "assistant", content: "A.", reasoning_content: "Decided A. Reasoning summary: concluded A." },
+    { role: "assistant", content: "A.", reasoning_content: "Decided A.\nSETTLED: concluded A" },
   ]
   const snapshot = JSON.stringify(messages)
   briefMessages(messages)

@@ -1,7 +1,7 @@
 {
   "name": "mg3-smartbriefs",
-  "version": "0.2.0-alpha.1",
-  "description": "Reasoning stays historical, decisions carry forward: an OpenCode plugin that stops a reasoning model from re-reasoning the same doubt on every turn. The model writes its own `Reasoning summary:` (what it reasoned about, doubted, tried and concluded); the plugin strips raw deliberation from outgoing requests and carries only that summary forward, while the full reasoning stays in the session record. No prompt, effort or sampling change — the model reasons at full strength, exactly as designed. Alpha.",
+  "version": "0.3.0-alpha.1",
+  "description": "Reasoning stays historical, decisions carry forward: an OpenCode plugin that stops a reasoning model from re-reasoning the same doubt on every turn. The plugin injects — invisibly, and strips again — a settlement-ledger instruction for MoE models only; the model ends its reasoning with at most four SETTLED:/AVOID:/GAP: lines, and the plugin strips raw deliberation from outgoing requests and carries only that ledger forward, while the full reasoning stays in the session record. No prompt, effort or sampling change — the model reasons at full strength, exactly as designed. Alpha.",
   "type": "module",
   "main": "src/index.js",
   "exports": {

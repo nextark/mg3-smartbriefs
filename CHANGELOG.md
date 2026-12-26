@@ -1,5 +1,57 @@
 # Changelog — mg3-smartbriefs
 
+## 0.3.0-alpha.1 — 2026-12-26 (unreleased — gate pending)
+
+- **In plain terms.** The instruction no longer lives in your agent
+  prompts at all. The plugin itself quietly hands it to the model once
+  per session — only for the MoE models (qwen4 and nano) — and quietly
+  takes it back out of the conversation before the next turn, so the
+  model never sees it re-sent. What it asks for also changed: instead of
+  a prose summary of its thinking (which, tested head-to-head, made the
+  model think *longer* and still re-derive the rule), it asks for a
+  short settlement ledger — a few `SETTLED: what I doubted — what I
+  concluded` lines, nothing more. Your agent prompts were audited and
+  every copy of the old instruction deleted; nothing about model sizes
+  or reasoning effort changed. The plugin is still alpha: the
+  head-to-head test for the ledger format (qwen4, on vs off) is still
+  to run, and a non-alpha release waits for it.
+- **Change:** `src/index.js` — new `experimental.step` hook: first step
+  per session injects the sentinel-prefixed ledger instruction via
+  `ctx.session.synthetic({resume: false, metadata:
+  {smartbriefs: {kind: "instruction"}}})` (the mg3-smartcompact
+  channel). The step event carries no model, so MoE scoping is decided
+  on the first primary `http.request`: MoE models keep the instruction
+  for one request, non-MoE models never see it; every later request
+  strips it by the content sentinel (a live wire probe proved
+  synthetics reach the OpenAI-shaped body as plain `{role:"user",
+  content}` with metadata dropped, so the sentinel is the only reliable
+  marker). `src/brief.mjs` — prose `Reasoning summary:` extraction
+  replaced by ledger extraction: last contiguous block of
+  `SETTLED:`/`AVOID:`/`GAP:` lines only, at most 4, cap 240 chars,
+  prose before the first ledger line never carried. `ledgerMaxChars`
+  option (default 240; legacy `briefMaxChars` honoured as fallback),
+  `models` option (default the three morgana MoE ids). `opencode.json`:
+  old instruction removed from all 8 morgana agents; plugin option
+  `briefMaxChars: 640` → `ledgerMaxChars: 240`. Backups
+  `opencode.json.pre-smartbriefs-plugininject-20261226` /
+  `CHANGELOG.md.pre-smartbriefs-plugininject-20261226`.
+- **Verify:** 40 offline tests pass. Live-proved 2026-12-26 on scratch
+  nano `ses_d4d3b36a2ffe0L4z41MoD2rq8P` with no global instruction
+  anywhere: injection on the first step, delivery on the first request,
+  reasoning stripped on the second; synthetic row retained in the
+  record with the smartbriefs tag. The qwen4 OFF-vs-ON gate
+  (round() trap) is still pending — see `docs/VERIFICATION.md`.
+- **Fix after first gate run.** The first qwen4 ON run re-injected the
+  instruction on every turn (the host reloads the plugin per
+  `opencode run`), and the model deliberated about the injected
+  instruction itself on turn 1. Injection is now guarded by a durable
+  marker file (`options.stateDir`, default
+  `/var/tmp/mg3-smartbriefs-state`) so exactly one injection happens
+  per session across restarts; post-fix runs each produced exactly one
+  synthetic row. The first-turn visibility cost of a user-role
+  instruction remains unresolved, and the clean ON gate still needs a
+  genuinely idle queue.
+
 ## Unreleased — all morgana agents instructed (2026-12-26)
 
 - **In plain terms.** The summary instruction was first added only to the
