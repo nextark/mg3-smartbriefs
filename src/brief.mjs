@@ -11,18 +11,30 @@
  *   doubted the same thing on turn 3 doubts it again on turn 4, because the
  *   only thing it ever saw was the doubt, never the decision.
  *
- *   This module makes the deliberation historical and the decision durable:
- *   the raw reasoning is dropped from what the model is sent, and in its
- *   place a brief — what the model doubted, tried, and concluded — is
- *   carried forward in the visible assistant content, where the model can
- *   actually use it.
+ *   The remedy is a summary the MODEL writes, not one scraped from its
+ *   trace. The reasoning-heavy agents are instructed to end each reasoning
+ *   with a brief summary of it — what it reasoned about, what it doubted,
+ *   what it tried, and what it concluded. This module carries THAT summary
+ *   forward and drops the raw deliberation.
+ *
+ *   Where the model writes the summary is its choice: live evidence
+ *   (2026-12-26, qwen4 scratch sessions) showed it writes the summary as a
+ *   VISIBLE text part even when instructed to end its reasoning with it —
+ *   the instruction is obeyed, just in the visible channel. So the
+ *   carry-forward source is both channels: a visible text part beginning
+ *   `Reasoning summary:` is carried as the turn's visible content, and a
+ *   summary inside the hidden reasoning is carried by moving it into the
+ *   visible content. The raw deliberation behind either is always dropped.
+ *   If a turn carries no summary in either channel, nothing is carried
+ *   forward — the plugin never invents one.
  *
  * WHAT THIS DOES NOT DO
  *   - It does not touch the stored session record. Reasoning parts stay in
  *     the database; the user can expand and view them. Only the outgoing
  *     request is rewritten.
- *   - It does not touch the model. No prompt, no effort level, no sampling
- *     change. The model reasons exactly as it was designed to.
+ *   - It does not invent a brief. A turn with no `Reasoning summary:` in
+ *     either channel is sent exactly as it was (minus reasoning fields). A
+ *     fabricated summary would be worse than none.
  *   - It never drops a turn that carries tool calls, and never drops a turn
  *     whose only content is reasoning with no tool call: an assistant turn
  *     with neither content nor tool_calls is an empty turn, and dropping it
@@ -37,107 +49,70 @@ export const REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_te
 
 // A brief is a carry-forward, not a transcript. It must be small enough that
 // keeping one per turn costs less than the reasoning it replaces by orders of
-// magnitude, and large enough to hold a decision. 320 chars ≈ 80 tokens.
-export const DEFAULT_BRIEF_MAX_CHARS = 320
+// magnitude, and large enough to hold a doubt, what was tried, and a
+// conclusion. 640 chars ≈ 160 tokens.
+export const DEFAULT_BRIEF_MAX_CHARS = 640
 
-// A sentence is settled only when it states something the model will act on.
-// Deliberation markers (doubt, hedge, self-questioning, a plan to think more)
-// mean the sentence is still open, whatever punctuation it ends with.
-// "Should I read X?" and "Maybe grep is faster." are doubts, not decisions.
-// A bare question is never a decision, however it is phrased.
-const UNSETTLED =
-  /^\s*(should|might|could|would|maybe|perhaps|probably|likely|hmm|wait|but|so|then|now|if|whether|is it|are they|do i|can i|should i|what|how|why|which|hmm,|okay,|ok,)\b/i
-
-// Trailing connective fragments that mark a sentence as unfinished business
-// rather than a settled decision. A brief taken from a sentence that ends
-// with one of these is worse than no brief.
-const UNFINISHED_TAIL =
-  /\b(and|or|but|so|then|now|if|whether|maybe|perhaps|probably|likely|should|could|might|need to|want to|going to|trying to|considering|thinking about|looking at|checking|reading|investigating|searching|planning|deciding|figuring out|with|for|to|of|on|in|at|from|by|the|a|an)\s*$/i
+// The prefix the reasoning-heavy agents are instructed to open their summary
+// with. A visible text part beginning with it, or the text after its LAST
+// occurrence inside a reasoning field, is the model's own brief. Anything
+// else is ordinary answer text / deliberation and is never carried forward.
+export const BRIEF_PREFIX = "Reasoning summary:"
 
 /**
- * Split text into sentences on terminal punctuation, keeping the terminator.
- * Newline-separated fragments count as sentences too: reasoning traces are
- * usually written as one thought per line.
+ * Extract the model's own brief from an assistant message's visible content.
+ *
+ * The reasoning-heavy agents write their summary as a visible text part
+ * beginning `Reasoning summary:` (live evidence: qwen4 does this even when
+ * instructed to write it in the reasoning). The brief is that text, verbatim,
+ * whitespace-collapsed and hard-capped at `maxChars` on a word edge.
+ * Content that is not a string or array, or carries no summary part, yields
+ * "" — the plugin carries nothing forward rather than inventing a brief.
+ *
+ * @param {object} message one wire assistant message
+ * @param {number} [maxChars]
+ * @returns {string} the model's summary, or "" when it wrote none
  */
-function sentencesOf(text) {
-  const out = []
-  for (const line of String(text ?? "").split(/\n+/)) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    // Split on . ! ? followed by whitespace or end, keeping the mark. A
-    // period with no space after it is not a sentence end ("file.md,").
-    // One-thought-per-line lines stay whole: splitting them on "." would
-    // shred dotted identifiers, and the line IS the sentence.
-    if (trimmed.includes(".")) {
-      const parts = trimmed.match(/[^.!?]+[.!?]+["')\]]*(?=\s|$)|[^.!?]+$/g) ?? []
-      // A split is only trusted when every piece it PRODUCES is a complete
-      // sentence OR the trailing piece is the only non-terminating one: a
-      // trailing fragment is kept as its own (unfinished) sentence so the
-      // settled sentences before it can still form a brief. The split is
-      // REJECTED only when an INTERIOR piece does not terminate — that is
-      // the signature of a shredded dotted identifier ("file.md,").
-      const interior = parts.slice(0, -1)
-      if (parts.length > 1 && interior.every((p) => /[.!?]["')\]]*\s*$/.test(p))) {
-        for (const p of parts) {
-          const s = p.trim()
-          if (s) out.push(s)
-        }
-        continue
+export function extractBrief(message, maxChars = DEFAULT_BRIEF_MAX_CHARS) {
+  const limit = Math.max(1, Math.floor(maxChars))
+  const cap = (summary) => {
+    if (!summary) return ""
+    if (summary.length <= limit) return summary
+    const cut = summary.slice(0, limit - 1).replace(/\s+\S*$/, "").trim()
+    return cut ? `${cut}…` : ""
+  }
+  const clean = (summary) => cap(summary.replace(/\s+/g, " ").trim())
+
+  if (typeof message === "string") {
+    // Reasoning channel: only text after the LAST marker is the summary —
+    // earlier markers belong to superseded deliberation.
+    const at = message.lastIndexOf(BRIEF_PREFIX)
+    if (at < 0) return ""
+    return clean(message.slice(at + BRIEF_PREFIX.length))
+  }
+  if (!message || typeof message !== "object") return ""
+  // Visible channel first: the model may have written the summary as a
+  // text part (live evidence: qwen4 does). A summary part is the model's
+  // brief; ordinary answer text is never treated as one.
+  if (typeof message.content === "string" && message.content.trim().startsWith(BRIEF_PREFIX)) {
+    return clean(message.content.trim().slice(BRIEF_PREFIX.length))
+  }
+  if (Array.isArray(message.content)) {
+    for (const part of message.content) {
+      if (part && part.type === "text" && typeof part.text === "string" && part.text.trim().startsWith(BRIEF_PREFIX)) {
+        return clean(part.text.trim().slice(BRIEF_PREFIX.length))
       }
     }
-    out.push(trimmed)
   }
-  return out
-}
-
-function isUnfinished(sentence) {
-  if (sentence.trimEnd().endsWith("?")) return true
-  if (UNSETTLED.test(sentence)) return true
-  return UNFINISHED_TAIL.test(sentence.replace(/[.!?]+["')\]]*\s*$/, ""))
-}
-
-/**
- * Extract a brief from one reasoning trace.
- *
- * The deliberation is ordered: doubt first, decision last. The decision is
- * therefore taken from the END of the trace — the last one or two settled
- * sentences. A trailing fragment that reads as unfinished business ("I'll
- * check the…") is skipped in favour of the settled sentence before it; if
- * nothing settled remains, no brief is produced rather than a misleading
- * one. The brief is hard-capped at `maxChars` (truncation at a sentence
- * boundary when possible) so a verbose trace can never leak through as a
- * verbose brief.
- *
- * @param {string} reasoning the raw reasoning text
- * @param {number} [maxChars]
- * @returns {string} the brief, or "" when the trace holds no settled decision
- */
-export function extractBrief(reasoning, maxChars = DEFAULT_BRIEF_MAX_CHARS) {
-  if (typeof reasoning !== "string" || !reasoning.trim()) return ""
-  const limit = Math.max(1, Math.floor(maxChars))
-  const sentences = sentencesOf(reasoning)
-  const settled = sentences.filter((s) => !isUnfinished(s))
-  if (settled.length === 0) return ""
-
-  // Prefer the last two settled sentences (a decision plus its reason), but
-  // never exceed the cap: drop from the front until it fits. The LAST
-  // sentence is the decision itself and is never dropped to make room for
-  // an earlier one — a brief without the decision is not a brief.
-  const picked = []
-  for (let i = settled.length - 1; i >= 0 && picked.length < 2; i--) {
-    const candidate = [settled[i], ...picked].join(" ")
-    if (picked.length > 0 && candidate.length > limit) break
-    picked.unshift(settled[i])
+  // Reasoning channel: a summary the model wrote inside its deliberation.
+  // Only a summary AFTER the last marker counts — the whole field must not
+  // be mistaken for a summary when it merely quotes the marker.
+  const reasoning = reasoningTextOf(message)
+  if (reasoning) {
+    const at = reasoning.lastIndexOf(BRIEF_PREFIX)
+    if (at >= 0) return clean(reasoning.slice(at + BRIEF_PREFIX.length))
   }
-  let brief = picked.join(" ")
-  if (brief.length > limit) {
-    // Last resort: keep only the final (decision) sentence, truncated on a
-    // word edge at the cap — reserving room for the ellipsis so the result
-    // never exceeds the cap itself.
-    brief = settled[settled.length - 1].slice(0, limit - 1).replace(/\s+\S*$/, "").trim()
-    if (brief) brief += "…"
-  }
-  return brief
+  return ""
 }
 
 /** The reasoning text of a wire assistant message, from any known field. */
@@ -167,62 +142,73 @@ function isEmptyContent(content) {
   return false
 }
 
-/** Append a brief to an assistant message's visible content, without mutating. */
-function appendBrief(message, brief) {
-  const tag = `Reasoning brief (from prior deliberation, for continuity): ${brief}`
-  const content = message.content
-  if (typeof content === "string") {
-    const base = content.trim() ? `${content}\n\n${tag}` : tag
-    return { ...message, content: base }
-  }
-  if (Array.isArray(content)) {
-    const parts = [...content]
-    const last = parts[parts.length - 1]
-    if (last && last.type === "text" && typeof last.text === "string" && last.text.trim()) {
-      parts[parts.length - 1] = { ...last, text: `${last.text}\n\n${tag}` }
-    } else {
-      parts.push({ type: "text", text: tag })
-    }
-    return { ...message, content: parts }
-  }
-  return { ...message, content: tag }
-}
-
 /**
- * Rewrite one assistant history message for the outgoing request:
- * raw reasoning fields are removed; when the message carried reasoning and
- * has visible content or tool calls, a brief of its conclusion is appended
- * to the visible content. Non-assistant messages pass through untouched.
+ * Rewrite one assistant history message for the outgoing request: hidden
+ * reasoning fields are removed. The model's own summary — a visible text
+ * part beginning `Reasoning summary:` — is already visible content, so it
+ * is kept as the turn's content and the deliberation behind it is dropped.
+ * Non-assistant messages pass through untouched.
  *
- * A reasoning-only message with no tool calls is DROPPED (it says nothing to
- * the model once the reasoning is gone — the same rule the mg3 gateway's
- * INV-gateway-10 applies on the backend side). A reasoning-only message WITH
- * tool calls is kept with its tool calls and gains a brief as its content,
- * so the tool result that follows still has its call to attach to.
+ * A turn whose only content is reasoning with no tool calls is DROPPED (it
+ * says nothing once the reasoning is gone). A turn with tool calls always
+ * keeps its calls, whether or not it carried a summary.
  *
  * @param {object} message one wire message
- * @param {number} [briefMaxChars]
  * @returns {object|null} the rewritten message, or null to drop it
  */
 export function briefMessage(message, briefMaxChars = DEFAULT_BRIEF_MAX_CHARS) {
   if (!message || typeof message !== "object" || message.role !== "assistant") return message
-  const reasoning = reasoningTextOf(message)
-  const hasReasoning = reasoning !== ""
+  const brief = extractBrief(message, briefMaxChars)
   const stripped = {}
   for (const [key, value] of Object.entries(message)) {
     if (REASONING_FIELDS.includes(key)) continue
     stripped[key] = value
   }
-  const brief = hasReasoning ? extractBrief(reasoning, briefMaxChars) : ""
   if (!brief) {
-    // No settled decision to carry forward: drop the reasoning, keep the rest
-    // exactly as it was. A turn with neither content nor tool calls is empty
-    // and is dropped rather than sent as a no-op.
+    // No model-written summary in either channel: drop the reasoning, keep
+    // the rest exactly as it was. A turn with neither content nor tool calls
+    // is empty and is dropped rather than sent as a no-op.
     if (isEmptyContent(stripped.content) && !hasToolCalls(stripped)) return null
     return stripped
   }
-  if (isEmptyContent(stripped.content) && !hasToolCalls(stripped)) return null
-  return appendBrief(stripped, brief)
+  if (isEmptyContent(stripped.content) && !hasToolCalls(stripped)) {
+    // Reasoning-only turn whose only content was its deliberation: the
+    // summary becomes the turn's visible content, so the turn still says
+    // something. Without a summary this branch drops the turn above.
+    return appendSummaryTo(stripped, brief)
+  }
+  // Visible-channel summary: already the turn's content — keep verbatim.
+  // Reasoning-channel summary: move it into the visible content, capped.
+  return appendSummaryTo(stripped, brief)
+}
+
+/**
+ * Append the model's summary to a message's visible content, as a new text
+ * part (array content) or a new line (string content). A summary already
+ * present as a leading `Reasoning summary:` part is returned unchanged —
+ * never duplicated.
+ */
+function appendSummaryTo(message, brief) {
+  // A turn with no visible content gets the summary as its content alone —
+  // no leading newline, whether or not it carries tool calls.
+  if (isEmptyContent(message.content)) {
+    return { ...message, content: `${BRIEF_PREFIX} ${brief}` }
+  }
+  if (typeof message.content === "string") {
+    if (message.content.trim().startsWith(BRIEF_PREFIX)) return message
+    return { ...message, content: `${message.content}\n${BRIEF_PREFIX} ${brief}` }
+  }
+  if (Array.isArray(message.content)) {
+    const parts = message.content
+    if (parts.some((part) => part && part.type === "text" && typeof part.text === "string" && part.text.trim().startsWith(BRIEF_PREFIX))) {
+      return message
+    }
+    return {
+      ...message,
+      content: [...parts, { type: "text", text: `${BRIEF_PREFIX} ${brief}` }],
+    }
+  }
+  return { ...message, content: `${BRIEF_PREFIX} ${brief}` }
 }
 
 /**

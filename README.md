@@ -40,13 +40,18 @@ On every primary model request, it rewrites assistant history — and
 
 1. **Raw reasoning is removed** from the outgoing request
    (`reasoning_content`, `reasoning`, `reasoning_text`).
-2. **A brief is carried forward instead.** From the end of each turn's
-   reasoning trace — where the decision lives — the last one or two
-   *settled* sentences are taken: what was doubted, tried, and concluded.
-   Doubt, hedges, questions and unfinished fragments are never briefed.
-   The brief is appended to the turn's visible assistant content, capped
-   (default 320 characters, ~80 tokens), so a verbose trace can never leak
-   through as a verbose brief.
+2. **The model's own summary is carried forward instead.** The
+   reasoning-heavy agents are instructed to end their reasoning with a
+   summary of it — what they reasoned about, what they doubted, what they
+   tried, and what they concluded — opened by `Reasoning summary:`. Where
+   the model writes it (inside the reasoning or as a visible text part —
+   live evidence shows qwen4 uses the visible channel) does not matter:
+   the plugin takes only that summary, verbatim, as the turn's visible
+   content, capped when it moves one from the reasoning channel (default
+   640 characters, ~160 tokens) so an over-written summary still cannot
+   leak a verbose trace forward. If the model wrote no summary, nothing
+   is carried forward: the plugin never invents a brief from the
+   deliberation.
 3. **Tool history is byte-identical.** A reasoning-only turn that carries
    tool calls keeps its calls and gains a brief as its content, so the tool
    result that follows still has its call. A reasoning-only turn with no
@@ -62,8 +67,10 @@ questions, and the context it is sent holds conclusions, not commentary.
 
 ## What this plugin does not do
 
-- **It does not constrain the model.** No prompt change, no effort level,
-  no sampling change. Reasoning runs at full strength, exactly as
+- **It does not constrain the model.** The reasoning-heavy agents carry
+  one instruction — end each reasoning with a summary of it — which asks
+  for a record of the reasoning, never a substitute for it. No effort
+  level, no sampling change. Reasoning runs at full strength, exactly as
   designed.
 - **It does not delete history.** Stored reasoning remains in the session
   record for the user to view.
@@ -97,7 +104,7 @@ model is given the conclusion instead of the deliberation.
       "package": "/path/to/mg3-smartbriefs",
       "options": {
         "providerID": "morgana",
-        "briefMaxChars": 320,
+        "briefMaxChars": 640,
         "traceFile": "/var/tmp/mg3-smartbriefs-trace.log"
       }
     }
@@ -108,7 +115,7 @@ model is given the conclusion instead of the deliberation.
 - `providerID` — the only provider whose requests are rewritten
   (default `"morgana"`).
 - `briefMaxChars` — hard cap on each carried-forward brief
-  (default `320`).
+  (default `640`).
 - `traceFile` — optional append-only log of rewrites.
 
 Hosts without the `session.hook` surface (OpenCode < 2.6.7) see an inert
@@ -116,12 +123,13 @@ plugin: it registers nothing and reasoning is handled exactly as before.
 
 ## Status
 
-`0.1.0` — built and unit-tested offline (24 tests), and smoke-tested live
-on scratch nano and qwen4 sessions: outgoing history is rewritten with
-briefs, stored reasoning is retained, tasks complete, model capacity is
-unchanged. The re-doubting and quality comparisons against a disabled
-plugin are still pending (see `docs/VERIFICATION.md`). This plugin is
-not published until those pass: a brief that misstates a decision is
+`0.2.0` — briefs are model-written, not scraped: the reasoning-heavy agents
+are instructed to summarize their own reasoning (what they reasoned about,
+doubted, tried, concluded), and the plugin carries only that summary
+forward. 31 offline tests pass. Live re-verification against the v2
+design (does the model write the summary, does the plugin carry it, does
+re-doubting stop) is in progress — see `docs/VERIFICATION.md`. This plugin
+is not published until those pass: a brief that misstates a decision is
 worse than no brief.
 
 ## License

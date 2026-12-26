@@ -3,27 +3,39 @@
  *
  * WHY THIS EXISTS
  *   Reasoning models work as designed: they deliberate in a hidden channel
- *   and then answer. OpenCode, however, treats that deliberation as ordinary
- *   history. It stores every reasoning part, counts it toward the session's
- *   context usage, and re-sends it on every turn. The deliberation is
- *   ephemeral by design — the model has already acted on it. Carrying it
- *   forward buys nothing and costs everything: a model that doubted the same
- *   thing on one turn doubts it again on the next, because the only thing it
- *   ever saw was the doubt, never the decision.
+ *   (`reasoning_content`) and then answer. OpenCode, however, treats that
+ *   deliberation as ordinary history. It stores every reasoning part, counts
+ *   it toward the session's context usage, and re-sends it on every turn. The
+ *   deliberation is ephemeral by design — the model has already acted on it.
+ *   Carrying it forward buys nothing and costs everything: a model that
+ *   doubted the same thing on one turn doubts it again on the next, because
+ *   the only thing it ever saw was the doubt, never the decision.
  *
- *   This plugin fixes that at the one seam where it can be fixed without
- *   touching the model: the outgoing request. On every primary model request
- *   it rewrites assistant history — raw `reasoning_content` (and its sibling
- *   spellings) is removed, and in its place a short brief of the turn's
- *   conclusion — what was doubted, tried, and concluded — is carried forward
- *   in the visible assistant content. The stored session record is never
- *   touched: the full reasoning stays in the database, expandable and
- *   viewable by the user. The model simply never sees its own deliberation
- *   again, because it has already reasoned it.
+ *   The remedy is a summary the MODEL writes, not one scraped from its
+ *   trace. The reasoning-heavy agents are instructed to end their reasoning
+ *   with a summary of it — what it reasoned about, what it doubted, what it
+ *   tried, and what it concluded — opened by `Reasoning summary:`. This
+ *   plugin fixes the carrying side at the one seam where it can be fixed:
+ *   the outgoing request. On every primary model request it rewrites
+ *   assistant history — raw `reasoning_content` (and its sibling spellings)
+ *   is removed, and the model's OWN summary (in the reasoning channel or as
+ *   a visible text part — live evidence shows qwen4 uses the visible
+ *   channel) is carried forward as the turn's visible content. The stored
+ *   session record is never touched: the full reasoning stays in the
+ *   database, expandable and viewable by the user. The model simply never
+ *   sees its own deliberation again, because it has already reasoned it —
+ *   it sees its conclusion.
+ *
+ *   If a turn carries no summary in either channel, nothing is carried
+ *   forward: the plugin never invents a brief from the trace. A fabricated
+ *   summary would be worse than none, and a tail scraped from deliberation
+ *   only knows where the trace happened to stop.
  *
  * WHAT THIS DOES NOT DO
- *   - It does not constrain the model. No prompt, no effort level, no
- *     sampling change. Reasoning runs at full strength, exactly as designed.
+ *   - It does not constrain the model. The summary instruction asks for a
+ *     record of the reasoning, never a substitute for it; reasoning runs at
+ *     full strength, exactly as designed. No effort level, no sampling
+ *     change.
  *   - It does not delete history. Stored reasoning parts remain in the
  *     session record for the user to view.
  *   - It does not touch tool history, user/system messages, or any other
@@ -39,8 +51,8 @@
  *   or generate requests, whose inputs are not conversation history. The
  *   gateway independently strips reasoning on admission (INV-gateway-10), so
  *   this plugin is the client-side half of the same invariant: OpenCode no
- *   longer sends what it knows will be discarded, and the model is given the
- *   conclusion instead of the deliberation.
+ *   longer sends what it knows will be discarded, and the model is given its
+ *   own conclusion instead of the deliberation.
  *
  * A plain default export (no @opencode/plugin dependency), matching
  * mg3-smartcompact: the surface used here — ctx.session.hook("http.request")
@@ -51,6 +63,7 @@
 import { briefRequestBody, DEFAULT_BRIEF_MAX_CHARS } from "./brief.mjs"
 
 const DEFAULT_PROVIDER_ID = "morgana"
+// The default cap matches brief.mjs; configured caps override it.
 
 function resolveOptions(options) {
   const providerID = typeof options?.providerID === "string" && options.providerID
@@ -122,17 +135,21 @@ export default {
             if (rewritten === body) return // nothing to rewrite
             const before = body.messages.length
             const after = rewritten.messages.length
-            const stripped = body.messages.reduce(
-              (n, m) => n + (m && m.role === "assistant" && typeof m.reasoning_content === "string" ? 1 : 0),
-              0,
-            )
+            // Count every stripped reasoning field spelling, not only
+            // reasoning_content — the siblings are stripped identically.
+            const stripped = body.messages.reduce((n, m) => {
+              if (!m || m.role !== "assistant") return n
+              return n + ["reasoning_content", "reasoning", "reasoning_text"].filter(
+                (f) => typeof m[f] === "string",
+              ).length
+            }, 0)
             event.request = new Request(event.request, {
               body: JSON.stringify(rewritten),
             })
             if (stripped > 0 || before !== after) {
               trace(
                 `briefed ${event.sessionID ?? "?"}: ${before} -> ${after} messages, ` +
-                  `${stripped} reasoning field(s) replaced by briefs`,
+                  `${stripped} reasoning field(s) stripped, model summaries carried`,
               )
             }
           } catch (e) {

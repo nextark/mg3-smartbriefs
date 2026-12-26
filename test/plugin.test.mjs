@@ -5,7 +5,9 @@ import plugin from "../src/index.js"
 // The failure class these pin: the plugin must rewrite the OUTGOING request
 // (stored reasoning untouched) and must fail OPEN — a hook error, a non-JSON
 // body, or a non-primary request must never break a turn. Registration must
-// be scoped to the morgana provider only.
+// be scoped to the morgana provider only. The brief carried forward is the
+// MODEL'S OWN `Reasoning summary:` (reasoning channel or visible text part);
+// the plugin never synthesizes one.
 
 function fakeCtx(hooks, options) {
   return {
@@ -39,6 +41,9 @@ function makeEvent({ body, kind = "primary", providerID = "morgana", sessionID =
   }
 }
 
+// HISTORY mirrors the live evidence: one turn whose summary is in the
+// reasoning channel, one whose summary is a visible text part, one with no
+// summary at all, and a reasoning-only turn with no calls.
 const HISTORY = {
   model: "5090-nano",
   max_completion_tokens: 262144,
@@ -48,12 +53,22 @@ const HISTORY = {
       role: "assistant",
       content: "Reading HANDOVER.",
       reasoning_content:
-        "Should I read HANDOVER first? But wait, maybe grep is faster. The HANDOVER links the plan, so I will read HANDOVER first.",
+        "Should I read HANDOVER first? But wait, maybe grep is faster. The HANDOVER links the plan, so I will read HANDOVER first. Reasoning summary: doubted whether grep or HANDOVER first; tried nothing yet; concluded the HANDOVER links the plan, so I read HANDOVER first.",
       tool_calls: [
         { id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"HANDOVER.md"}' } },
       ],
     },
     { role: "tool", content: "file body", tool_call_id: "call_1" },
+    {
+      role: "assistant",
+      content: "Reasoning summary: doubted whether the visible channel counts; concluded it does.",
+      reasoning_content: "raw deliberation, but wait…",
+    },
+    {
+      role: "assistant",
+      content: "Plain answer.",
+      reasoning_content: "Should I? Maybe. Perhaps.",
+    },
     { role: "assistant", reasoning_content: "Thinking only, no calls." },
   ],
 }
@@ -66,19 +81,23 @@ test("plugin registers exactly one http.request hook, scoped to morgana", async 
   await cleanup()
 })
 
-test("hook rewrites assistant history: reasoning gone, brief carried, tool history intact", async () => {
+test("hook rewrites assistant history: reasoning gone, summaries carried, tool history intact", async () => {
   const { hooks } = await setupPlugin({})
   const event = makeEvent({ body: HISTORY })
   await hooks[0].handler(event)
   const sent = await event.request.json()
   assert.ok(!JSON.stringify(sent).includes("reasoning_content"))
   assert.equal(sent.max_completion_tokens, 262144) // model capacity untouched
-  assert.equal(sent.messages.length, 3) // reasoning-only turn dropped
+  assert.equal(sent.messages.length, 5) // reasoning-only turn dropped
   assert.equal(sent.messages[1].tool_calls[0].id, "call_1")
   assert.match(sent.messages[1].content, /Reading HANDOVER\./)
-  assert.match(sent.messages[1].content, /Reasoning brief/)
-  assert.match(sent.messages[1].content, /HANDOVER links the plan/)
+  assert.match(sent.messages[1].content, /Reasoning summary: doubted whether grep or HANDOVER first/)
+  assert.match(sent.messages[1].content, /concluded the HANDOVER links the plan/)
   assert.deepEqual(sent.messages[2], { role: "tool", content: "file body", tool_call_id: "call_1" })
+  // Visible-channel summary kept verbatim, no duplication.
+  assert.equal(sent.messages[3].content, "Reasoning summary: doubted whether the visible channel counts; concluded it does.")
+  // No summary written: content unchanged, reasoning stripped, nothing invented.
+  assert.equal(sent.messages[4].content, "Plain answer.")
 })
 
 test("hook leaves compaction, title and generate requests alone", async () => {
@@ -130,7 +149,12 @@ test("plugin honours a configured providerID and brief cap", async () => {
   await hooks[0].handler(event)
   const sent = await event.request.json()
   assert.ok(!JSON.stringify(sent).includes("reasoning_content"))
-  const afterTag = sent.messages[1].content.split("Reasoning brief (from prior deliberation, for continuity): ")[1].trim()
-  // The cap bounds the brief itself (the visible content precedes it).
-  assert.ok(afterTag.length <= 60, `brief ${afterTag.length} chars exceeds 60: ${afterTag}`)
+  const briefLine = sent.messages[1].content.split("\n")[1]
+  assert.ok(briefLine.startsWith("Reasoning summary: "))
+  const briefBody = briefLine.slice("Reasoning summary: ".length)
+  assert.ok(briefBody.length <= 60, `brief ${briefBody.length} chars exceeds 60: ${briefBody}`)
+  // The cap never touches a visible-channel summary's own text (it is already
+  // the turn's content, not a plugin construction) — the reasoning-channel
+  // brief is the capped one.
+  assert.equal(sent.messages[3].content, "Reasoning summary: doubted whether the visible channel counts; concluded it does.")
 })

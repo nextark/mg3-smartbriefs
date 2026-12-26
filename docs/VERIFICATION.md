@@ -4,86 +4,126 @@ What must be proved before this plugin is called good, and how. Offline
 proof first; live proof before any publish claim. Nothing here is
 assumed from code inspection alone.
 
-## Offline (done, 2026-12-26)
+## Offline (done, 2026-12-26, v2)
 
-`node --test test/*.test.mjs` — 24 tests, all passing.
+`node --test test/*.test.mjs` — 31 tests, all passing.
 
-- **Brief extraction** (`test/brief.test.mjs`): the decision is taken from
-  the END of the trace; doubts, hedges, questions and unfinished fragments
-  are never briefed; no settled sentence means no brief; the cap is hard
-  (a 40-sentence trace yields at most two sentences, ≤ cap); dotted
-  identifiers (`LOAD_ADAPTIVE_COMPACTION_DEFERRED.md`) are not shredded.
-- **Message rewrite**: reasoning stripped from all three spellings;
-  tool-call turns keep calls verbatim; reasoning-only turns with calls are
-  kept, without calls are dropped; non-assistant messages pass through by
-  reference; array content handled; inputs never mutated.
+- **Brief extraction** (`test/brief.test.mjs`): the brief is the MODEL'S
+  OWN `Reasoning summary:`, never a scrape. Both channels are recognised:
+  a visible text part beginning with the prefix, and text after the LAST
+  prefix inside a reasoning field (earlier drafts are superseded).
+  No summary in either channel means no brief; the cap is hard (word-edge
+  truncation); whitespace is collapsed; a visible summary is preferred
+  over a reasoning-channel one.
+- **Message rewrite**: reasoning stripped from all three spellings
+  (`reasoning_content`, `reasoning`, `reasoning_text`); a
+  reasoning-channel summary is moved into visible content (string or
+  array form), a visible summary is kept verbatim and never duplicated;
+  tool-call turns keep calls verbatim; reasoning-only turns with calls
+  are kept, without calls are dropped, with a summary become a summary
+  turn; non-assistant messages pass through by reference; inputs never
+  mutated.
 - **Plugin layer** (`test/plugin.test.mjs`): exactly one `http.request`
   hook, scoped to the configured provider; compaction/title/generate and
   other providers untouched; fail-open on non-JSON, missing `messages`,
-  malformed events; inert without `session.hook`.
+  malformed events; inert without `session.hook`; configured providerID
+  and brief cap honoured (cap applies to reasoning-channel briefs).
 
-## Live — scratch sessions (2026-12-26)
+## Live — v1 smoke sessions (2026-12-26, superseded design)
 
-Run with `opencode run --standalone --auto` in `/tmp/opencode/sb-test`
-(plugin wired in the operator's `opencode.json`; no live session was
-driven by the test). The plugin's trace file
-(`/var/tmp/mg3-smartbriefs-trace.log`) is the request-side evidence; the
-queue DB prunes `jobs.payload` on completion, so payload bytes are not
-retained for inspection after the fact — the trace line is emitted only
-after a successful rewrite, and the offline tests pin the exact rewrite
-shape against recorded request bodies.
+Run with `opencode run --standalone --auto` in `/tmp/opencode/sb-test`.
+The plugin's trace file (`/var/tmp/mg3-smartbriefs-trace.log`) is the
+request-side evidence; the queue DB prunes `jobs.payload` on completion,
+so payload bytes are not retained for inspection after the fact — the
+trace line is emitted only after a successful rewrite, and the offline
+tests pin the exact rewrite shape against recorded request bodies.
 
-**nano** — session `ses_d4e249eaeffeIr8tQLedq5mA9a`, `morgana/5090-nano`,
-3 turns (plain answer, second turn, shell tool call):
+- **nano** `ses_d4e249eaeffeIr8tQLedq5mA9a`: 3 turns; hook rewrote every
+  history-bearing request (`4 -> 4, 1`, `6 -> 6, 2`, `8 -> 8, 3`); stored
+  reasoning retained (4 `reasoning` parts); tasks completed; capacity
+  unchanged (`max_completion_tokens` 249900, full 262144 window).
+- **qwen4** `ses_d4e22b2b0ffen7n7sT5uLMlQT8`: 2 turns; rewrites
+  `4 -> 4, 1` then `6 -> 6, 2`; stored reasoning retained (3 parts);
+  tasks completed.
+- The operator's active session `ses_d4e453761ffeQ71BFSzVPHw59F` was
+  briefed in place (114 reasoning fields, record intact) — intended
+  behaviour: the plugin is wired for all morgana sessions.
 
-- Hook rewrote every history-bearing request: `4 -> 4 messages, 1
-  reasoning field(s) replaced by briefs`, then `6 -> 6, 2`, then
-  `8 -> 8, 3`. Message counts preserved (no turn dropped in these
-  sessions — every assistant turn carried visible text or a tool call).
-- Stored reasoning retained in `opencode.db`: 4 `reasoning` parts,
-  3 `text`, 1 `tool`. The record was not touched.
-- Task completed: `SB-TEST-NANO-OK`, `SB-TEST-NANO-TURN2-OK`,
-  `SB-TEST-NANO-TOOL-OK` (tool output `SB-TOOL-OK /tmp/opencode/sb-test`).
-- Model capacity unchanged: `max_completion_tokens` 249900 on the turn-2
-  job (full 262144 window, `high` effort default intact).
+v1 extracted briefs from the reasoning tail. That design was rejected by
+the operator (2026-12-26): only the model knows what it doubted and
+what it settled. v2 (below) is the current design.
 
-**qwen4** — session `ses_d4e22b2b0ffen7n7sT5uLMlQT8`,
-`morgana/5090-qwen4`, 2 turns (plain answer, shell tool call):
+## Live — v2, model-written summaries (2026-12-26)
 
-- Hook rewrote both history-bearing requests: `4 -> 4, 1` then
-  `6 -> 6, 2`.
-- Stored reasoning retained: 3 `reasoning` parts, 2 `text`, 1 `tool`.
-- Task completed: `SB-TEST-QWEN4-OK`, `SB-TEST-QWEN4-TOOL-OK`.
+The five reasoning-heavy agents (`local`, `swarm-qwen4`, `5090-qwen4`,
+`4090-seppia-qwen4`, `5090-nano`) carry the instruction: end the
+reasoning with a summary, opened by the line `Reasoning summary:`,
+in a few short lines — what was reasoned about, doubted, tried and
+concluded, written every time. Glimmer lanes are untouched, and no model
+settings (limits, effort, prompts of the glimmer lanes) were changed.
 
-**Also observed on the live server:** the operator's active session
-`ses_d4e453761ffeQ71BFSzVPHw59F` was briefed in place
-(`287 -> 287 messages, 114 reasoning field(s) replaced by briefs`) with
-its stored reasoning parts intact (31 `reasoning` parts in the DB). This
-is the intended behaviour, not a side effect: the plugin is wired for
-all morgana sessions.
+**Key finding:** both models write the summary as a VISIBLE text part,
+not inside the hidden reasoning channel (qwen4 did this even when the
+instruction told it to end its reasoning with the summary). The plugin
+therefore sources summaries from visible text first, with the reasoning
+channel as a fallback. An earlier instruction that did not name the
+marker produced no summaries at all in qwen4 (3 sessions); naming the
+marker made it. This is now part of the instruction above.
 
-**Not yet proved:** checks 3 and 4 above (no re-doubting, no quality
-regression vs a disabled-plugin control on a multi-turn doubt-settling
-task). These need a designed comparison task, not a smoke test; do them
-before any publish claim. Check 5 is partially covered: no hook errors
-appeared in the opencode log during the smoke runs.
+**qwen4** — session `ses_d4deb5770ffe5HKiFduemu11Ma`, `morgana/5090-qwen4`,
+agent `5090-qwen4`, 2 turns:
 
-## Remaining live work
+- Turn 1 (read `sb_marker.py` without shell): the model wrote a visible
+  text part `Reasoning summary: The user wants me to read sb_marker.py
+  and describe its output; shell is forbidden, so I'll use the read tool
+  directly.` The next request was rewritten (`4 -> 4, 1 reasoning
+  field(s) stripped`). Stored reasoning (2 parts) retained; task
+  completed.
+- Turn 2 (recall from memory, no new tools): the model answered from
+  the carried summary — no re-read, no re-doubt — and wrote its own
+  summary again (`No new tool work needed; recalling the earlier read
+  result and the explicit constraint the user set.`). Trace:
+  `6 -> 6, 2 stripped`.
 
-1. **Re-doubting comparison.** Design a multi-turn task where the model
-   settles a genuine doubt on turn 1 (e.g. which of two files holds a
-   fact, with a plausible wrong candidate), run it with the plugin on and
-   off, and record whether the doubt is re-litigated on turns 2–3.
-2. **Quality comparison.** Same task, same prompts: findings/answers
-   must match between on/off runs; briefs must state conclusions, not
-   doubts.
+**nano** — session `ses_d4de5b6f6ffezZTSc6XBAI2B7D`, `morgana/5090-nano`
+agent `5090-nano`, 2 turns:
+
+- Turn 1 (shell tool): visible text part `Reasoning summary: The user
+  requested one exact shell command and an exact success reply; …`
+  then `SB-V2-NANO-OK`. Trace: `4 -> 4, 1 stripped`. Stored reasoning
+  (2 parts) retained.
+- Turn 2 (confirm from memory, no tools): `Reasoning summary: I'm
+  recalling the prior shell result only and will not run any tool. …`
+  then the correct output `SB-TOOL-OK /tmp/opencode/sb-test`. Trace:
+  `6 -> 6, 2 stripped`.
+- Note: three earlier nano attempts on this task hung (aborted after
+  120–200s, `Step interrupted`, no queue job started) while other
+  sessions were running on the 5090 — a capacity/contention effect, not
+  a plugin failure: the same task then completed in seconds once the
+  card freed. The hung sessions produced no parts and no trace lines.
+
+**Not yet proved:**
+
+1. **Re-doubting comparison vs a disabled plugin** on a multi-turn
+   task with a genuine, plausible-wrong-candidate doubt settled on
+   turn 1. The v2 sessions above show the summary carries and the
+   model does not re-litigate, but there is no control run yet.
+2. **Quality comparison** on the same task: findings/answers must
+   match between on/off runs; briefs must state conclusions, not doubts.
 3. **Long-session proof.** A session that previously burned 256k
    (nano-era `ses_d5063e35…` shape) should, with the plugin on, show a
-   materially lower outgoing-request size at the same turn count.
+   materially lower outgoing-request size at the same turn count. The
+   live trace shows the operator's long sessions being rewritten in
+   place (`241 -> 241, 113 stripped`), but outgoing byte counts have
+   not been measured before/after.
+4. **Context/compaction counting.** Whether OpenCode's own context
+   usage / hard-compaction counting reflects the rewritten request or
+   still counts stored reasoning parts is unverified. The gateway
+   strip (INV-gateway-10) is unaffected either way.
 
 ## Publish gate
 
-Publish only when the re-doubting and quality comparisons pass for both
-models (the smoke checks above are necessary, not sufficient). The
-README's WHY wording is the publish wording; it is written from the
-diagnosis above and must not be weakened to fit a result.
+Publish only when checks 1 and 2 pass for both models (the smoke checks
+above are necessary, not sufficient). The README's WHY wording is the
+publish wording; it is written from the diagnosis above and must not be
+weakened to fit a result.

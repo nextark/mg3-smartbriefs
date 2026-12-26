@@ -1,5 +1,38 @@
 # Changelog — mg3-smartbriefs
 
+## 0.2.0 — 2026-12-26
+
+- **In plain terms.** The first version guessed at a summary by scraping
+  the last lines of the model's thinking. That is not good enough: only
+  the model knows what it doubted and what it settled. So the
+  reasoning-heavy agents (nano, qwen4, seppia) are now instructed to end
+  every reasoning with a brief summary of it — what they reasoned about,
+  what they doubted, what they tried, and what they concluded. The
+  plugin now carries only that summary forward and drops the full
+  deliberation; if the model wrote no summary, nothing is carried
+  forward rather than a guess. Reasoning still runs at full strength.
+- **Change:** `src/brief.mjs` — `extractBrief` now recognises only the
+  model's own `Reasoning summary:`: a visible text part beginning with
+  the prefix (preferred — live evidence: both models write summaries
+  there, not in the hidden reasoning channel), or text after the last
+  prefix inside a reasoning field (verbatim, whitespace collapsed, hard
+  cap 640 chars); no marker means no brief. The tail sentence-splitting
+  heuristics are deleted. Agent system prompts for `local`,
+  `swarm-qwen4`, `5090-qwen4`, `4090-seppia-qwen4` and `5090-nano`
+  carry the summary instruction, naming the marker (an unmarked
+  instruction produced no summaries in qwen4; naming it did). Glimmer
+  lanes untouched. Plugin `briefMaxChars` default/config raised
+  320 → 640; trace wording corrected to count all reasoning-field
+  spellings.
+- **Verify:** 31 offline tests pass. Live re-verification 2026-12-26:
+  qwen4 (`ses_d4deb577…`) and nano (`ses_d4de5b6f…`) both wrote
+  `Reasoning summary:` text parts; the hook stripped raw reasoning on
+  the following turns (`4 -> 4, 1`, `6 -> 6, 2`) and the models answered
+  turn 2 from the carried summary without re-tooling or re-doubting;
+  stored reasoning parts retained; model capacity unchanged. The
+  re-doubting/quality comparisons against a disabled plugin are still
+  pending — see `docs/VERIFICATION.md`. Not published.
+
 ## 0.1.0 — 2026-12-26
 
 - **In plain terms.** Reasoning models think out loud in a hidden channel,
