@@ -1,6 +1,15 @@
 # Changelog — mg3-smartbriefs
 
-## 0.2.0 — 2026-12-26
+## 0.2.0-alpha.1 — 2026-12-26 (published to the web as alpha)
+
+- **Published.** Pushed to
+  `https://github.com/nextark/mg3-smartbriefs` and tagged
+  `v0.2.0-alpha.1` for trial. Published as alpha deliberately: the
+  live checks below pass, but the controlled re-doubting and quality
+  comparisons against a disabled plugin are still pending, so the
+  re-doubting claim is evidence-backed, not yet measured head-to-head.
+  The README carries the same caveat at the top.
+- **Version:** package `0.2.0-alpha.1` (was stale at 0.1.0).
 
 - **In plain terms.** The first version guessed at a summary by scraping
   the last lines of the model's thinking. That is not good enough: only
@@ -31,7 +40,7 @@
   turn 2 from the carried summary without re-tooling or re-doubting;
   stored reasoning parts retained; model capacity unchanged. The
   re-doubting/quality comparisons against a disabled plugin are still
-  pending — see `docs/VERIFICATION.md`. Not published.
+  pending — see `docs/VERIFICATION.md`.
 
 ## 0.1.0 — 2026-12-26
 

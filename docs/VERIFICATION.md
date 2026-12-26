@@ -123,7 +123,12 @@ agent `5090-nano`, 2 turns:
 
 ## Publish gate
 
-Publish only when checks 1 and 2 pass for both models (the smoke checks
-above are necessary, not sufficient). The README's WHY wording is the
-publish wording; it is written from the diagnosis above and must not be
+Published as **alpha** on 2026-12-26 (`v0.2.0-alpha.1`) at the operator's
+explicit direction, before checks 1 and 2 (re-doubting and quality
+comparisons vs a disabled plugin) were run. The alpha caveat is stated
+in the README header, the Status section and this file — the
+re-doubting claim rests on the live sessions above, not on a
+head-to-head measurement. A non-alpha release requires checks 1 and 2
+to pass for both models. The README's WHY wording is the publish
+wording; it is written from the diagnosis above and must not be
 weakened to fit a result.
